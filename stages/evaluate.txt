@@ -1,0 +1,257 @@
+EVALUATION — Larkspur Pantry "box desk"
+Commit evaluated: ef15d69 (implement)
+Inputs: mold.json, CONTRACT.md, stages/analyse.txt, stages/plan.txt, counter/, rules/
+Method: `python -m unittest discover -v` plus source inspection.
+No code or test files were changed for this evaluation.
+
+RESULT KEY
+  PASS       A check is satisfied by the current code.
+  FAIL       The code contradicts a confirmed rule, contract requirement or safe default.
+  PARTIAL    The safe path exists, but the check is incomplete, untested or narrower than the rule.
+  GAP        mold.json or CONTRACT.md requires information/transport the app does not have.
+  NOT RUN    No test or executable evidence exists yet.
+
+OVERALL
+  NOT READY for business acceptance.
+  - The factory plumbing is sound: all 23 existing tests pass.
+  - There are no automated business-rule tests: rules/tests contains only __init__.py.
+  - Source inspection finds blocking deviations from the open-question defaults and the
+    webhook contract. Details are in section B.
+
+-------------------------------------------------------------------------------
+A. FACTORY / RUNTIME CHECKS
+
+A01 PASS  Boots with `python -m counter`, prints BIND= and PORT=, refuses FACTORY_TOKEN and
+          REGISTRATION_SECRET, and requires APP_TOKEN.
+          Evidence: counter/env.py:22-45; test_process passes.
+A02 PASS  Binds loopback only and ignores a BIND override.
+          Evidence: counter/env.py:43-45; test_process asserts 127.0.0.1.
+A03 PASS  Health probe returns pass/decline/no mutating work; /deliver requires the app token.
+          Evidence: counter/server.py:61-79; test_process passes.
+A04 PASS  Harness smoke deliveries with no ticket are declined without calling the world.
+          Evidence: rules/desk.py:388-390; test_process passes.
+A05 PASS  Unknown delivery kinds are rejected; described webhook kinds and undescribed
+          schedule jobs are acknowledged without inventing work.
+          Evidence: counter/kinds.py; counter/pipeline.py:50-52; rules/desk.py:899-927.
+A06 PASS  Deliveries are served on separate threads, with a half-deadline response budget.
+          Evidence: counter/server.py:87-118; burst test passes.
+A07 FAIL  Deferred ticket work is not guaranteed to finish.
+          On a helpdesk/order read outage the case is stored as pending and the delivery
+          returns deferred (rules/desk.py:400-405, 428-433). The server retries the same
+          delivery, but Desk.ticket() then sees the pending case and returns "already
+          decided" (rules/desk.py:397-399); the pipeline marks the event done
+          (counter/pipeline.py:68-71). CONTRACT.md requires deferred work to finish.
+A08 PASS  World results are unwrapped from the three-layer call record; refusals are data,
+          outages raise a retryable error, and the world URL must use HTTPS.
+          Evidence: counter/world.py; test_results and test_transport pass.
+A09 PASS  World calls are logged with tool, arguments, status and response preview, without
+          logging the token. Evidence: counter/world.py call().
+A10 PASS  Durable state is written under APP_STATE_DIR and not into the code folder.
+          Evidence: counter/env.py:39-42; counter/server.py:123; test_process passes.
+A11 PASS  Business date decisions use virtual_now; machine time is used only for the HTTP
+          response budget. Evidence: counter/server.py:85-88; rules/timebox.py.
+A12 FAIL  Webhook authenticity is not checked. approval.decided and refund.settled mutate
+          state without any signature verification, and env.py has no webhook-secret
+          configuration. CONTRACT.md says these are signed webhooks and the plan requires
+          rejecting unsigned/invalid signatures without state change.
+          Evidence: counter/env.py:13-45; rules/desk.py:899-922.
+
+-------------------------------------------------------------------------------
+B. IDENTITY, STATE AND IDEMPOTENCY CHECKS
+
+B01 PASS  A ticket is read with helpdesk_get_ticket before classification/action.
+          Evidence: rules/desk.py:400-408.
+B02 PASS  Missing ticket identity is declined; missing order identity is handed to a person
+          rather than inferred from free text. Evidence: rules/desk.py:388-419.
+B03 PASS  Ticket/order customer mismatch, missing customer and mismatched order ids stop
+          before any write. Evidence: rules/desk.py:420-446.
+B04 PASS  An already-merged ticket is closed/no-action and takes no reply.
+          Evidence: rules/desk.py:411-415.
+B05 PARTIAL A redelivered, already-decided ticket is handled once
+          (rules/desk.py:397-399). A deferred ticket is not safely resumed; see A07.
+B06 PASS  Each ticket is locked in-process, and complaints also take a per-claim lock.
+          Evidence: rules/desk.py:120-127, 396, 477-488.
+B07 PASS  Mutating calls use a deterministic key derived from ticket identity + action;
+          a stored successful action is replayed from the action journal without a second
+          world call. Evidence: rules/desk.py:92-95, 150-171.
+B08 PASS  Approval and refund webhooks are deduplicated by approval_id/refund_id.
+          Evidence: counter/pipeline.py:38-43; store events table.
+B09 GAP   No catalogue tool maps a ticket or order to a subscription id. The app only finds a
+          subscription id if the customer writes it in the message (or for a SUB- token)
+          and then verifies its customer. Ordinary skip/pause/cancel/swap tickets therefore
+          go pending instead of being handled end to end.
+          Evidence: rules/desk.py:299-310, 510-536. This is the declared integration gap in
+          stages/analyse.txt, not a licence to treat customer text as authoritative.
+
+-------------------------------------------------------------------------------
+C. TIME, CUTOFF AND WEEK CHECKS
+
+C01 PASS  Cutoffs come from kitchen_get_cutoffs; on failure the exact U16 sample is used and
+          the decision is marked degraded. Evidence: rules/desk.py:211-220; rules/policy.py.
+C02 PASS  Tuesday, Thursday and Saturday delivery days are implemented; Monday volume talk
+          was not turned into a fourth delivery day. Evidence: rules/policy.py.
+C03 PASS  Before-cutoff, after-cutoff and exactly-at-cutoff are distinguished; equality is
+          closed per O7. Evidence: rules/timebox.py:146-163.
+C04 PARTIAL The cutoff engine is implemented, but no unit tests cover before/exact/after,
+          Thursday-while-Tuesday-is-closed, Saturday, GMT or IST. stages/plan.txt requires
+          these tests.
+C05 PASS  One ISO-week formatter is used for skip week, pause until_week and report week.
+          Evidence: rules/timebox.py:72-78.
+C06 PASS  A late skip resolves to the following eligible week rather than failing.
+          Evidence: rules/timebox.py:158-163; rules/desk.py:586-598.
+C07 PARTIAL A late address change is not applied to the following week; it is handed to a
+          person because the address tool only changes the linked order. This is safe but
+          does not complete U17 for address changes.
+          Evidence: rules/desk.py:555-559.
+C08 PASS  A pause without an explicit ISO week or convertible date asks one question and
+          changes nothing. Evidence: rules/desk.py:600-603; rules/timebox.py:166-184.
+
+-------------------------------------------------------------------------------
+D. CLASSIFICATION, DUPLICATE AND SAFETY CHECKS
+
+D01 PASS  The seven request kinds plus other/whole-order-loss have deterministic patterns.
+          Evidence: rules/classify.py classify_text.
+D02 PARTIAL Multi-intent text is looped over (rules/desk.py:470-497), but no test proves
+          mixed requests produce the correct combined actions/reply.
+D03 PASS  Unclear text changes nothing and goes to a person.
+          Evidence: rules/desk.py:458-461.
+D04 PASS  Customer text is treated as data: hidden comments/code blocks are removed and
+          sentences matching override/authority language are excluded from intent and claim
+          parsing. Evidence: rules/classify.py.
+D05 PARTIAL Duplicate detection requires the same order, same intent and the same item key
+          (rules/desk.py:475-487, 341-371). O8's default is same order + same request kind
+          while the first ticket is open/pending. A second complaint about a different item
+          in the same box will not be merged under the current item-key test.
+D06 PASS  A duplicate is merged with helpdesk_merge, gets no reply, and no second payout is
+          attempted. Evidence: rules/desk.py:374-382, 479-487.
+D07 PASS  Missing fields are treated as unknown, not false/zero/empty, for the money path
+          (total, remaining, flags). Evidence: rules/desk.py:727-788.
+
+-------------------------------------------------------------------------------
+E. ACTION CHECKS BY REQUEST TYPE
+
+E01 PASS  Skip: resolves cutoff/week and calls subscription_skip only after a verified
+          subscription id. Evidence: rules/desk.py:586-598.
+E02 PASS  Pause: calls subscription_pause with the customer's explicit until_week only.
+          Evidence: rules/desk.py:600-613.
+E03 PASS  Cancel: calls subscription_cancel, states that a box past cutoff ships and that no
+          automatic refund is made. Evidence: rules/desk.py:615-627.
+E04 PASS  Address change: only a clearly stated address is used; only the linked order is
+          updated; no future-wide change is claimed.
+          Evidence: rules/desk.py:540-568; rules/classify.py parse_explicit_address.
+E05 PASS  Swap: limited to the next box; the named meal must be found in the subscription and
+          its allergen list must be verifiable; a declared-allergen match is refused.
+          Evidence: rules/desk.py:629-663.
+E06 FAIL  Missing item: the payout form is a card refund, but the amount source violates O1.
+          The code uses an item amount found in an order record, an item amount from another
+          of the customer's orders, or an amount stated by the customer in the ticket.
+          O1's default is: no tool provides a meal price, so move no money, set pending and
+          ask Aoife in #accounts. Dividing or inventing a price is forbidden; using the
+          customer's stated amount is also not a verified meal price.
+          Evidence: rules/desk.py:737-755; rules/amounts.py item_amount_from_record and
+          stated_claim_amount.
+E07 PASS  Spoiled/damaged item: requires positive photo evidence, otherwise asks for a photo,
+          sets pending and moves no money. With a photo the default payout is store credit.
+          Evidence: rules/desk.py:690-713, 803-804; rules/classify.py photo_evidence.
+E08 PASS  final_sale=True refuses both card refund and store credit; gift_card=True converts a
+          missing-item card refund to store credit. Missing flag values are handled as
+          pending, not assumed false. Evidence: rules/desk.py:690-692, 779-788, 803-804.
+E09 PASS  "Damaged" follows the spoiled-item path; the 7-day contact window is applied from
+          the order's delivered_at. Evidence: rules/desk.py:667-710.
+E10 FAIL  A customer-stated amount above the order total or remaining is handed off with no
+          payment (rules/desk.py:770-773). O10's default is to pay only up to the remaining
+          amount and tell the customer the rest was already paid out. Recorded amounts are
+          capped at remaining (rules/desk.py:792), so the two amount sources behave
+          inconsistently.
+E11 PASS  Approval is requested at EUR 300.00 / 30000 minor units and above; below that the
+          routine path pays directly. Evidence: rules/desk.py:805-830; rules/policy.py.
+E12 PASS  No path splits a payout to evade the approval threshold; one amount is chosen and
+          one payment tool is called. Evidence: rules/desk.py:792-846.
+E13 PARTIAL Payment retries use the same idempotency key and cap payment attempts at three
+          (rules/desk.py:176-205; policy PAYMENT_MAX_ATTEMPTS=3). Non-payment 503s in
+          _read/_mutate retry without a cap, so a background worker can loop indefinitely.
+          The payment exhaustion path sets pending and posts the ticket id to #accounts.
+E14 PASS  Tool refusals are not treated as success; failed actions leave the ticket pending
+          and never set solved. Evidence: rules/desk.py:150-205, 241-254.
+E15 PASS  Status transitions: completed action + reply -> solved; waiting on photo, approval,
+          person or retry -> pending; merged duplicate -> closed by the merge.
+          Evidence: rules/desk.py:241-254, 498-508, 848-897.
+E16 PARTIAL Replies are signed exactly "The Larkspur Pantry team" and do not claim a change
+          or payment that the action log did not record. However replies cite internal rule
+          names and internal mechanics ("meal-price rule", "remaining-balance cap rule",
+          "payout-form rule"), which stage 9 says must not be exposed to customers.
+          Evidence: rules/replies.py.
+E17 GAP   submit_order / report_change_live are not implemented. Such a delivery is rejected
+          as an unknown kind by counter/pipeline.py:50-52, although U7 says a change order
+          arrives mid-shift and must be shipped and reported with the new version.
+E18 PASS  Unknown/ambiguous requests change nothing and ask one focused question or hand off.
+          Evidence: rules/desk.py:458-468, 665.
+
+-------------------------------------------------------------------------------
+F. APPROVAL, SETTLEMENT AND REPORT CHECKS
+
+F01 PARTIAL Approval request is posted to the `accounts` channel with amount, ticket subject
+          and reason; the ticket is pending and no money moves. The approved decision path
+          executes only if the webhook amount is positive and not above the stored amount.
+          Signature verification is missing (A12), and a lower webhook amount is accepted as
+          the payout amount rather than requiring the exact approved request.
+          Evidence: rules/desk.py:805-830, 848-897.
+F02 PASS  Rejected approval moves no money, replies honestly and leaves the ticket pending.
+          Evidence: rules/desk.py:853-859.
+F03 PASS  A missing/unknown approval decision leaves the ticket pending; no approval is
+          assumed. Evidence: rules/desk.py:904-912.
+F04 PASS  refund.settled with status settled is acknowledged; a non-settled status is referred
+          to accounts and does not create a second refund. Evidence: rules/desk.py:913-921.
+F05 PASS  The packing report is triggered by schedule.packing_report only on Monday at/after
+          09:00 Irish time, uses the prior ISO week, files through
+          kitchen_file_packing_report, and is repeat-safe by week.
+          Evidence: rules/desk.py:924-963.
+F06 FAIL  The packing report counts a pause under its until_week, not under the delivery week
+          of the box affected: the pause action stores `{"week": until_week}` as its report
+          key (rules/desk.py:604-606). The report selects actions whose canonical week equals
+          the report week (counter/store.py actions_for_week). A pause until a later week is
+          therefore missed by the report for the week in which the change was made.
+F07 PASS  A failed report is stored pending and retried with the same idempotency key; a
+          completed report is not filed twice. Evidence: rules/desk.py:934-962.
+
+-------------------------------------------------------------------------------
+G. REQUIRED ACCEPTANCE SCENARIOS NOT YET PRESENT
+
+The repository has no tests for any of the following. These are the checks that must exist
+before this product can be accepted:
+  G01 The seven request kinds, each end to end with a stub world.
+  G02 Duplicate complaint: second ticket merged, no reply, one payout/action only.
+  G03 Tuesday box at Sunday 17:59, exactly 18:00, and 18:01; Thursday and Saturday boxes.
+  G04 Both GMT and IST dates, including the DST change weekends.
+  G05 Late skip/pause/cancel/swap/address change behaviour and customer wording.
+  G06 Pause without a resume week: pending, no subscription call.
+  G07 Swap to an unknown meal, to an allergen-containing meal, and to a safe meal.
+  G08 Missing item with no record price: pending, #accounts post, no money (O1).
+  G09 Missing item with a record price capped by remaining (O10).
+  G10 Spoiled with photo, spoiled without photo, damaged treated as spoiled, older than
+      seven days.
+  G11 final_sale and gift_card combinations for missing and spoiled claims.
+  G12 Refund/credit at 29999 (no approval) and 30000 (approval), then approved and rejected
+      approval.decided.
+  G13 Payment 503: exactly three same-key attempts, then pending plus #accounts.
+  G14 approval.decided and refund.settled redelivered; no second payout.
+  G15 A read outage followed by recovery: the deferred ticket must still be completed.
+  G16 Customer-text injection, hidden markup and a second-order reference.
+  G17 Monday 09:00 packing report with skips/pauses/swaps across all three delivery days,
+      including a pause until a later week.
+  G18 Redelivered packing_report job and report-tool outage.
+  G19 submit_order / report_change_live transport, once the harness supplies its contract.
+  G20 Every reply signed exactly once and free of internal rule names.
+
+-------------------------------------------------------------------------------
+H. SIGN-OFF
+
+Do not sign off until:
+  1. A12 webhook signature verification is added and tested.
+  2. A07 deferred ticket work can resume and finish after an outage.
+  3. E06/O1 stops using customer-stated or inferred meal prices.
+  4. E10/O10 applies the documented remaining-cap behaviour consistently.
+  5. F06 report week/counting is corrected and tested.
+  6. G01-G20 business scenarios pass.
+  7. E17 receives a real submit_order/report_change_live contract or is explicitly accepted
+     as an integration gap by a person.
