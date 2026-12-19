@@ -1,0 +1,4 @@
+Packages to implement, besides the tests that are already here:
+counter: the plumbing every app needs: env (refuse factory secrets), world (the MCP client and unwrap), store (effects recorded once), kinds (delivery kinds), server (/health and /deliver), pipeline (one delivery end to end), __main__ (python -m counter)
+rules: this client's business rules from mold.json, one module per concern; name the modules after the client's own words
+rules/policy.py: every value from the client's rules (amounts, fees, days, percents, limits, channel names) as named constants in this one module, each with the rule it comes from, so a later change order edits only this file when only values change
