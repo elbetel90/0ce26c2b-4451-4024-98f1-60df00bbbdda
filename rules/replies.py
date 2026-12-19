@@ -41,7 +41,8 @@ def completed_action(intent: str, week: str | None = None, date_text: str | None
 def money_completed(kind: str, amount: int, requested: int, currency: str = "EUR",
                     capped: bool = False, gift_card: bool = False,
                     damaged: bool = False, approval: bool = False,
-                    amount_source: str = "recorded item amount") -> str:
+                    amount_source: str = "recorded item amount",
+                    approval_limit: str = "EUR 300.00") -> str:
     money = format_money(amount, currency)
     requested_text = format_money(requested, currency)
     if kind == "credit":
@@ -59,7 +60,7 @@ def money_completed(kind: str, amount: int, requested: int, currency: str = "EUR
     if damaged:
         text += " Damaged is treated as spoiled, store credit requires a photo, and the 7-day contact window applies (damaged-item/photo/window rules)."
     if approval:
-        text += " The " + money + " amount was approved before payment under the EUR 300.00 approval rule."
+        text += " The " + money + " amount was approved before payment under the " + approval_limit + " approval rule."
     return signed(text)
 
 

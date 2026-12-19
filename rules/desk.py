@@ -79,6 +79,44 @@ def _stable_key(identity: str, action: str) -> str:
     return hashlib.sha256((identity + "\0" + action).encode("utf-8")).hexdigest()[:48]
 
 
+def _instant(value: Any):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=get_timezone(policy.KITCHEN_TIME_ZONE))
+    return parsed
+
+
+def _after_change_order(ticket: dict[str, Any], response: dict[str, Any], delivery):
+    """C2 applies to tickets opened at/after changed_at, not to older tickets."""
+    opened = None
+    for source in (ticket, response):
+        if not isinstance(source, dict):
+            continue
+        for key in ("created_at", "opened_at", "created", "opened", "created_time", "received_at"):
+            opened = _instant(_get(source, key))
+            if opened is not None:
+                break
+        if opened is not None:
+            break
+    if opened is None:
+        opened = _instant(delivery.virtual_now)
+    changed_at = _instant(policy.CHANGE_ORDER_AT)
+    if opened is None or changed_at is None:
+        return True
+    return opened >= changed_at
+
+
+def _cutoffs_for_ticket(cutoffs: dict[str, Any], after_change: bool) -> dict[str, Any]:
+    result = dict(cutoffs)
+    result["thu"] = policy.CHANGED_THURSDAY_CUTOFF if after_change else policy.EARLIER_THURSDAY_CUTOFF
+    return result
+
+
 def _id_values(value: Any) -> list[str]:
     found: set[str] = set()
 
@@ -453,6 +491,7 @@ class Desk:
                     "The message refers to a different order, so we will not apply that claim to this ticket's order.",
                     "only the ticket-linked order is in scope; other-order text is not a claim", "other-order")
             intents = classify_text(text)
+            after_change = _after_change_order(ticket, raw_ticket, delivery)
             self.store.upsert_case(ticket_id, order_id=order_id, customer_id=customer,
                                    intent=",".join(intents), status="processing", data={"text": text})
             if intents == ["other"]:
@@ -487,12 +526,13 @@ class Desk:
                             return {"status": "handled", "summary": "duplicate complaint merged"}
                         self.store.record_claim(claim_key, order_id, ticket_id, "processing")
                         message, needs_person = self._claim(ticket_id, order_id, customer, text, intent,
-                                                           claim_key, order, delivery.virtual_now)
+                                                           claim_key, order, delivery.virtual_now,
+                                                           after_change)
                         messages.append(message)
                         pending_case = pending_case or needs_person
                 else:
                     message, needs_person = self._change(ticket_id, order_id, customer, text, intent,
-                                                         order, delivery.virtual_now)
+                                                         order, delivery.virtual_now, after_change)
                     messages.append(message)
                     pending_case = pending_case or needs_person
             clean_messages = [(m.strip()[:-len(policy.REPLY_SIGNATURE)].strip()
@@ -536,12 +576,14 @@ class Desk:
         return subscription_id, subscription
 
     def _change(self, ticket_id: str, order_id: str, customer: str, text: str,
-                intent: str, order: dict[str, Any], virtual_now: str):
+                intent: str, order: dict[str, Any], virtual_now: str,
+                after_change: bool = True):
         if intent == "address_change":
             address = parse_explicit_address(text)
             if not address:
                 return ("Please reply with the complete delivery address you want us to use. No address was changed under the address-specificity rule.", True)
             cutoffs, degraded = self._load_cutoffs()
+            cutoffs = _cutoffs_for_ticket(cutoffs, after_change)
             box_order = dict(order)
             try:
                 target = resolve_target_box(box_order, virtual_now, cutoffs)
@@ -572,6 +614,7 @@ class Desk:
             return ("We are checking the subscription before making the requested change; no subscription was changed.", True)
         subscription_id, subscription = loaded
         cutoffs, degraded = self._load_cutoffs()
+        cutoffs = _cutoffs_for_ticket(cutoffs, after_change)
         box_order = dict(order)
         delivery_day = _get(subscription, "delivery_day")
         if delivery_day is not None:
@@ -684,7 +727,8 @@ class Desk:
             return None
 
     def _claim(self, ticket_id: str, order_id: str, customer: str, text: str,
-               intent: str, claim_key: str, order: dict[str, Any], virtual_now: str):
+               intent: str, claim_key: str, order: dict[str, Any], virtual_now: str,
+               after_change: bool = True):
         item_name = claim_item_key(text) or None
         damaged = intent == "spoiled_or_damaged_item"
         if _get(order, "final_sale") is True:
@@ -800,9 +844,20 @@ class Desk:
             self.store.record_claim(claim_key, order_id, ticket_id, "decided")
             return ("The remaining payment balance is " + format_money(0, currency) + "; no refund, credit, or charge was made under the remaining-balance rule.", False)
 
-        payout = "credit" if damaged or (intent == "missing_item" and gift_card and policy.GIFT_CARD_REFUND_AS_CREDIT) else "refund"
+        if damaged:
+            payout = policy.CHANGED_SPOILED_PAYOUT if after_change else policy.EARLIER_SPOILED_PAYOUT
+        elif intent == "missing_item" and gift_card and policy.GIFT_CARD_REFUND_AS_CREDIT:
+            payout = "credit"
+        else:
+            payout = "refund"
         tool = "payments_issue_credit" if payout == "credit" else "payments_refund"
-        gross_trigger = requested >= policy.APPROVAL_LIMIT_CENTS
+        missing_change = intent == "missing_item" and after_change
+        approval_limit = (policy.MISSING_APPROVAL_LIMIT_CENTS if missing_change
+                          else policy.APPROVAL_LIMIT_CENTS)
+        if missing_change and policy.MISSING_APPROVAL_LIMIT_IS_EXCLUSIVE:
+            gross_trigger = requested > approval_limit
+        else:
+            gross_trigger = requested >= approval_limit
         if gross_trigger and policy.APPROVE_HIGH_VALUE_REFUNDS_AND_CREDITS:
             reason = ("Ticket %s order %s: %s claim; %s; requested %s minor units. "
                       "Apply the meal-price rule and remaining-balance cap before payout.") % (
@@ -823,11 +878,14 @@ class Desk:
             approval_data = {"ticket_id": ticket_id, "order_id": order_id, "amount": amount,
                              "requested": requested, "source": source, "payout": payout,
                              "tool": tool, "reason": reason, "currency": currency,
-                             "capped": capped, "damaged": damaged, "claim_key": claim_key}
+                             "capped": capped, "damaged": damaged, "claim_key": claim_key,
+                             "approval_limit_cents": approval_limit}
             self.store.save_approval(ticket_id, order_id, ids, amount, tool, reason,
                                      approval_data, "pending")
             self.store.record_claim(claim_key, order_id, ticket_id, "pending")
-            return ("An approval is required for this amount under the EUR 300.00 approval rule; no money moved until approval.", True)
+            return ("An approval is required for this amount under the " +
+                    format_money(approval_limit, currency) +
+                    " approval rule; no money moved until approval.", True)
 
         reason = ("Ticket %s: %s item claim; %s. Amount source: %s.") % (
             ticket_id, "spoiled/damaged" if damaged else "missing", payout, source)
@@ -886,11 +944,13 @@ class Desk:
         self.store.add_effect(idem, amount, payout, result)
         self.store.set_approval_state(ticket_id, "approved")
         requested = data.get("requested", amount)
+        currency = data.get("currency", "EUR")
         text = money_completed(payout, amount, requested,
-                               data.get("currency", "EUR"), data.get("capped", False) or amount < requested,
+                               currency, data.get("capped", False) or amount < requested,
                                data.get("payout") == "credit" and not data.get("damaged"),
                                data.get("damaged", False), True,
-                               "recorded item amount" if data.get("source") == "recorded item amount" else "customer-stated item amount")
+                               "recorded item amount" if data.get("source") == "recorded item amount" else "customer-stated item amount",
+                               format_money(data.get("approval_limit_cents", policy.APPROVAL_LIMIT_CENTS), currency))
         self._finish(ticket_id, text, "solved", "approval-complete")
         self.store.upsert_case(ticket_id, status="solved", pending_reason=None, reply=text)
         self.store.record_claim(claim_key, approval["order_id"], ticket_id, "decided")

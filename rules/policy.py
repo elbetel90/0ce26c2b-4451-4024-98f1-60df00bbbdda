@@ -2,12 +2,25 @@
 
 # U15/U16: Declan's confirmed delivery days and kitchen cutoffs; sample fallback U16.
 DELIVERY_WEEKDAYS = {"tue": 1, "thu": 3, "sat": 5}  # Python weekday: Monday=0.
-SAMPLE_CUTOFFS = {"tue": "sun 18:00", "thu": "tue 18:00", "sat": "thu 18:00"}
+# C2: the change order moved Thursday's cutoff from Tuesday 18:00 to Tuesday 12:00.
+EARLIER_SAMPLE_CUTOFFS = {"tue": "sun 18:00", "thu": "tue 18:00", "sat": "thu 18:00"}
+SAMPLE_CUTOFFS = {"tue": "sun 18:00", "thu": "tue 12:00", "sat": "thu 18:00"}
 KITCHEN_TIME_ZONE = "Europe/Dublin"
 CUTOFF_LOCAL_TIME = "18:00"
 
+# C2: tickets opened at or after this instant follow the change order.
+CHANGE_ORDER_AT = "2026-03-10T13:00:00Z"
+CHANGED_THURSDAY_CUTOFF = "tue 12:00"
+EARLIER_THURSDAY_CUTOFF = "tue 18:00"
+
 # U22: Aoife's approval threshold; O2 applies this to both refunds and credits.
 APPROVAL_LIMIT_CENTS = 30000
+# C2: for missing-item refunds only, approval is needed when the amount is over EUR 20.
+MISSING_APPROVAL_LIMIT_CENTS = 2000
+MISSING_APPROVAL_LIMIT_IS_EXCLUSIVE = True
+# C2: spoiled items with a photo are refunded to the card instead of credited.
+CHANGED_SPOILED_PAYOUT = "refund"
+EARLIER_SPOILED_PAYOUT = "credit"
 APPROVAL_CHANNEL = "accounts"  # team chat channel names omit '#'.
 
 # O1: no record-provided single-meal price means ask Aoife; never divide an order total.
